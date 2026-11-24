@@ -601,7 +601,7 @@ private fun CameraPreview(modifier: Modifier, onResults: (List<DetectionBox>) ->
             PreviewView(viewContext).apply {
                 scaleType = PreviewView.ScaleType.FILL_CENTER
                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                controller = this@CameraPreview.controller
+                this.controller = controller
                 previewReference.set(this)
             }
         },

@@ -72,6 +72,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -294,6 +295,7 @@ fun DrishtiApp(feedback: DetectionFeedback) {
         CameraScreen(
             onClose = { cameraOpen = false },
             onDetectionFrame = feedback::onFrame,
+            onAnnounce = feedback::announce,
             message = permissionMessage
         )
         return
@@ -540,7 +542,7 @@ private fun HelpScreen(modifier: Modifier) {
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         ScreenHeader("Help & safety", "?", "Use Drishti as an assistive tool")
         InfoCard("Routes and home", "Maps and walking guidance stay inside Drishti. Save home from your current GPS location; say or type “take me back home” to start an accessible pedestrian route with spoken turn cues.") { }
-        InfoCard("AI object detection", "The on-device ML Kit model detects and tracks objects, with broad categories for some detections. It can miss hazards, labels, and distances. Keep using your cane, guide dog, or other usual mobility aid.") { }
+        InfoCard("AI object detection", "The on-device model can detect up to five visible objects per frame, then Drishti alerts only for boxes that overlap the central forward-path corridor. Its labels are broad and it can miss hazards or misjudge closeness. Keep using your cane, guide dog, or other usual mobility aid.") { }
         InfoCard("Path recording", "When a route starts, Android keeps a location foreground service running while Drishti is open or in the background. Steps use the phone’s step sensor when available and permitted. Recorded path points stay on this phone.") { }
         InfoCard("Map and guidance", "The in-app map uses OpenStreetMap tiles. Route calculation sends your start and destination coordinates to a public Valhalla demo service. GPS and route data can be wrong, and public routing may be unavailable.") { }
         InfoCard("Vibration range", "Haptic strength increases with the detected object's apparent camera-frame size. This is only a rough visual closeness cue: the camera does not measure distance, and objects can be missed or misjudged.") { }
@@ -551,17 +553,36 @@ private fun HelpScreen(modifier: Modifier) {
 }
 
 @Composable
-private fun CameraScreen(onClose: () -> Unit, onDetectionFrame: (List<DetectionBox>) -> Unit, message: String) {
+private fun CameraScreen(onClose: () -> Unit, onDetectionFrame: (List<DetectionBox>) -> Unit, onAnnounce: (String) -> Unit, message: String) {
     var detections by remember { mutableStateOf(emptyList<DetectionBox>()) }
     var cameraMessage by remember { mutableStateOf("Starting camera and loading on-device object detection…") }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        onAnnounce("Obstacle awareness is on. Point the camera straight ahead. Alerts focus on the central path; side objects are filtered out.")
+    }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         CameraPreview(
             modifier = Modifier.fillMaxSize(),
-            onResults = { results -> detections = results; onDetectionFrame(results) },
+            onResults = { results ->
+                val forwardPathObjects = results.filter(DetectionBox::overlapsForwardPath)
+                detections = forwardPathObjects
+                onDetectionFrame(forwardPathObjects)
+            },
             onError = { cameraMessage = it },
             onReady = { cameraMessage = "Scanning with the on-device model" }
         )
         Canvas(Modifier.fillMaxSize()) {
+            val forwardPathGuide = Path().apply {
+                moveTo(size.width * 0.32f, size.height * 0.20f)
+                lineTo(size.width * 0.68f, size.height * 0.20f)
+                lineTo(size.width * 0.84f, size.height)
+                lineTo(size.width * 0.16f, size.height)
+                close()
+            }
+            drawPath(
+                path = forwardPathGuide,
+                color = Mint.copy(alpha = 0.34f),
+                style = Stroke(width = 3.dp.toPx())
+            )
             detections.forEach { result ->
                 val rectLeft = result.left * size.width
                 val rectTop = result.top * size.height
@@ -592,7 +613,7 @@ private fun CameraScreen(onClose: () -> Unit, onDetectionFrame: (List<DetectionB
                     Text(main?.let { "${proximityDescription(it)} · ${directionFor(it)}" } ?: cameraMessage, color = Color(0xFFE4E8E9), fontSize = 14.sp)
                     if (message.isNotBlank()) Text(message, color = Color(0xFFFFD08A), fontSize = 12.sp)
                     Text("Haptic level follows apparent box size. It is not a measured distance.", color = Color(0xFFFFD08A), fontSize = 12.sp)
-                    Text("AI can miss hazards. Continue using your usual mobility aid.", color = Color(0xFFFFD08A), fontSize = 12.sp)
+                    Text("It can miss hazards and doesn’t recognize every object. First use may need internet to load the detector. Keep using your usual mobility aid.", color = Color(0xFFFFD08A), fontSize = 12.sp)
                 }
             }
         }
@@ -609,6 +630,7 @@ private fun CameraPreview(modifier: Modifier, onResults: (List<DetectionBox>) ->
     val options = remember {
         ObjectDetectorOptions.Builder()
             .setDetectorMode(ObjectDetectorOptions.STREAM_MODE)
+            .enableMultipleObjects()
             .enableClassification()
             .build()
     }
@@ -779,42 +801,67 @@ private fun findCurrentLocation(context: Context, completion: (Location?) -> Uni
     val providers = candidates
         .filter { provider -> runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false) }
     val cached = providers.mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
-        .filter { System.currentTimeMillis() - it.time < 120_000L }
-        .maxByOrNull { it.time }
-    if (cached != null) { completion(cached); return }
-    val provider = providers.firstOrNull() ?: run { completion(null); return }
-    try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            manager.getCurrentLocation(provider, CancellationSignal(), ContextCompat.getMainExecutor(context), completion)
-        } else {
-            val finished = AtomicBoolean(false)
-            val handler = Handler(Looper.getMainLooper())
-            lateinit var listener: LocationListener
-            val timeout = Runnable {
-                if (finished.compareAndSet(false, true)) {
-                    runCatching { manager.removeUpdates(listener) }
-                    completion(null)
-                }
+        .filter { System.currentTimeMillis() - it.time < 30_000L && it.hasAccuracy() && it.accuracy <= 100f }
+        .minByOrNull { it.accuracy }
+    if (cached != null) { completion(Location(cached)); return }
+    if (providers.isEmpty()) { completion(null); return }
+
+    val finished = AtomicBoolean(false)
+    val remaining = java.util.concurrent.atomic.AtomicInteger(providers.size)
+    val best = AtomicReference<Location?>(null)
+    val handler = Handler(Looper.getMainLooper())
+    val signals = mutableListOf<CancellationSignal>()
+    val listeners = mutableListOf<LocationListener>()
+    lateinit var timeout: Runnable
+
+    fun finish(candidate: Location?) {
+        if (!finished.compareAndSet(false, true)) return
+        handler.removeCallbacks(timeout)
+        signals.forEach { runCatching { it.cancel() } }
+        listeners.forEach { listener -> runCatching { manager.removeUpdates(listener) } }
+        val mostAccurate = listOfNotNull(best.get(), candidate)
+            .filter { it.hasAccuracy() && it.accuracy <= 100f }
+            .minByOrNull { it.accuracy }
+        completion(mostAccurate?.let { Location(it) })
+    }
+
+    fun receive(location: Location?) {
+        if (finished.get()) return
+        if (location != null && location.hasAccuracy()) {
+            val previous = best.get()
+            if (previous == null || !previous.hasAccuracy() || location.accuracy < previous.accuracy) {
+                best.set(Location(location))
             }
-            listener = object : LocationListener {
-                override fun onLocationChanged(location: Location) {
-                    if (finished.compareAndSet(false, true)) {
-                        handler.removeCallbacks(timeout)
-                        runCatching { manager.removeUpdates(this) }
-                        completion(location)
-                    }
-                }
-                override fun onProviderEnabled(provider: String) = Unit
-                override fun onProviderDisabled(provider: String) = Unit
-                @Deprecated("Deprecated by Android")
-                override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
+            if (location.accuracy <= 100f) {
+                handler.postDelayed({ finish(best.get()) }, 1_200L)
             }
-            manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
-            handler.postDelayed(timeout, 20_000L)
         }
-    } catch (_: SecurityException) {
-        completion(null)
-    } catch (_: IllegalArgumentException) {
-        completion(null)
+        if (remaining.decrementAndGet() == 0) finish(best.get())
+    }
+
+    timeout = Runnable { finish(best.get()) }
+    handler.postDelayed(timeout, 18_000L)
+    providers.forEach { provider ->
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val signal = CancellationSignal()
+                signals.add(signal)
+                manager.getCurrentLocation(provider, signal, ContextCompat.getMainExecutor(context), ::receive)
+            } else {
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(location: Location) = receive(location)
+                    override fun onProviderEnabled(provider: String) = Unit
+                    override fun onProviderDisabled(provider: String) = Unit
+                    @Deprecated("Deprecated by Android")
+                    override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
+                }
+                listeners.add(listener)
+                manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+            }
+        } catch (_: SecurityException) {
+            receive(null)
+        } catch (_: IllegalArgumentException) {
+            receive(null)
+        }
     }
 }

@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>Drishti walking map</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""
+        onerror="if(!this.dataset.fallback){this.dataset.fallback='1';this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'}">
   <style>
     html, body, #map { height: 100%; width: 100%; margin: 0; background: #e9edef; }
     .leaflet-container { font: 15px system-ui, sans-serif; }
@@ -14,18 +15,47 @@
       background: #111820; box-shadow: 0 1px 8px #0008; }
     .destination-dot { width: 20px; height: 20px; border: 3px solid #fff; border-radius: 50%;
       background: #e04c4c; box-shadow: 0 1px 8px #0008; }
+    #map-status { position: absolute; z-index: 1000; top: 10px; left: 10px; right: 10px;
+      padding: 9px 12px; border-radius: 10px; background: #15171aeb; color: #fff;
+      font: 13px system-ui, sans-serif; }
+    #map-status[hidden] { display: none; }
   </style>
 </head>
 <body>
   <div id="map" aria-label="Walking route map"></div>
+  <div id="map-status" role="status" aria-live="polite">Loading map tiles…</div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""
+          onerror="if(!this.dataset.fallback){this.dataset.fallback='1';this.src='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js'}else{document.getElementById('map-status').textContent='Map library could not load. Check your internet connection.'}"></script>
   <script>
+    const mapStatus = document.getElementById('map-status');
     const map = L.map('map', { zoomControl: true, attributionControl: true }).setView([20, 0], 2);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    const primaryTiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
-    }).addTo(map);
+    });
+    const backupTiles = L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors · tiles by OpenStreetMap Deutschland'
+    });
+    let primaryTileErrors = 0;
+    let usingBackupTiles = false;
+    primaryTiles.on('tileload', () => { if (!usingBackupTiles) mapStatus.hidden = true; });
+    primaryTiles.on('tileerror', () => {
+      primaryTileErrors += 1;
+      if (primaryTileErrors >= 3 && !usingBackupTiles) {
+        usingBackupTiles = true;
+        map.removeLayer(primaryTiles);
+        mapStatus.textContent = 'Switching map tile source…';
+        backupTiles.addTo(map);
+      }
+    });
+    backupTiles.on('tileload', () => { mapStatus.hidden = true; });
+    backupTiles.on('tileerror', () => {
+      mapStatus.hidden = false;
+      mapStatus.textContent = 'Map tiles are unavailable. Check your internet connection; route guidance is shown below.';
+    });
+    primaryTiles.addTo(map);
     const routeLayer = L.layerGroup().addTo(map);
     let hasFitRoute = false;
     window.setDrishtiRoute = function (payload) {

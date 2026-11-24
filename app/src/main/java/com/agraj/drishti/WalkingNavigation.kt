@@ -80,6 +80,21 @@ object WalkingRouteService {
     suspend fun plan(context: Context, origin: Location, destination: String): WalkingRoutePlan =
         withContext(Dispatchers.IO) {
             val target = resolveDestination(context, destination)
+            val directDistance = FloatArray(1)
+            Location.distanceBetween(origin.latitude, origin.longitude, target.latitude, target.longitude, directDistance)
+            if (directDistance[0] <= 25f) {
+                val points = listOf(
+                    MapCoordinate(origin.latitude, origin.longitude),
+                    MapCoordinate(target.latitude, target.longitude)
+                )
+                return@withContext WalkingRoutePlan(
+                    destination,
+                    points,
+                    emptyList(),
+                    listOf(0.0, directDistance[0].toDouble()),
+                    directDistance[0].toDouble()
+                )
+            }
             val request = JSONObject()
                 .put("locations", JSONArray()
                     .put(JSONObject().put("lat", origin.latitude).put("lon", origin.longitude))

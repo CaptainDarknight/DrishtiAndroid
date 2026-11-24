@@ -25,7 +25,7 @@ import androidx.core.content.ContextCompat
 class WalkTrackingService : Service(), LocationListener, SensorEventListener {
     private lateinit var locationManager: LocationManager
     private lateinit var sensorManager: SensorManager
-    private var activeProvider: String? = null
+    private val activeProviders = mutableSetOf<String>()
     private var detectorRegistered = false
     private var trackingStarted = false
 
@@ -61,18 +61,27 @@ class WalkTrackingService : Service(), LocationListener, SensorEventListener {
 
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val provider = when {
-            fine && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-            coarse && locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-            else -> null
+        val candidates = when {
+            fine -> listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            coarse -> listOf(LocationManager.NETWORK_PROVIDER)
+            else -> emptyList()
         }
-        if (provider == null) {
+        val providers = candidates.filter { provider ->
+            runCatching { locationManager.isProviderEnabled(provider) }.getOrDefault(false)
+        }
+        if (providers.isEmpty()) {
             WalkData.message = "Allow location and turn on Location Services to record this walk."
         } else {
             try {
-                activeProvider = provider
-                locationManager.requestLocationUpdates(provider, 5_000L, 4f, this, Looper.getMainLooper())
-                locationManager.getLastKnownLocation(provider)?.let(WalkData::addLocation)
+                providers.forEach { provider ->
+                    locationManager.requestLocationUpdates(provider, 5_000L, 4f, this, Looper.getMainLooper())
+                    activeProviders.add(provider)
+                }
+                val lastKnown = providers.mapNotNull { provider ->
+                    runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull()
+                }.filter { it.hasAccuracy() && it.accuracy <= 100f }
+                    .minByOrNull { it.accuracy }
+                lastKnown?.let(WalkData::addLocation)
             } catch (_: SecurityException) {
                 WalkData.message = "Location permission is needed to record your path."
             }
@@ -106,7 +115,8 @@ class WalkTrackingService : Service(), LocationListener, SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     override fun onDestroy() {
-        if (activeProvider != null) runCatching { locationManager.removeUpdates(this) }
+        if (activeProviders.isNotEmpty()) runCatching { locationManager.removeUpdates(this) }
+        activeProviders.clear()
         if (detectorRegistered) sensorManager.unregisterListener(this)
         WalkData.endTrip()
         stopForeground(STOP_FOREGROUND_REMOVE)

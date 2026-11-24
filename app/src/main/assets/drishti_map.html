@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Drishti walking map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <style>
+    html, body, #map { height: 100%; width: 100%; margin: 0; background: #e9edef; }
+    .leaflet-container { font: 15px system-ui, sans-serif; }
+    .leaflet-control-attribution { font-size: 10px !important; }
+    .current-dot { width: 20px; height: 20px; border: 4px solid #fff; border-radius: 50%;
+      background: #111820; box-shadow: 0 1px 8px #0008; }
+    .destination-dot { width: 20px; height: 20px; border: 3px solid #fff; border-radius: 50%;
+      background: #e04c4c; box-shadow: 0 1px 8px #0008; }
+  </style>
+</head>
+<body>
+  <div id="map" aria-label="Walking route map"></div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script>
+    const map = L.map('map', { zoomControl: true, attributionControl: true }).setView([20, 0], 2);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+    }).addTo(map);
+    const routeLayer = L.layerGroup().addTo(map);
+    let hasFitRoute = false;
+    window.setDrishtiRoute = function (payload) {
+      routeLayer.clearLayers();
+      const route = Array.isArray(payload.route) ? payload.route : [];
+      const current = Array.isArray(payload.current) ? payload.current : null;
+      let boundsPoints = [];
+      if (route.length > 1) {
+        const line = L.polyline(route, { color: '#188f80', weight: 7, opacity: 0.95,
+          lineCap: 'round', lineJoin: 'round' }).addTo(routeLayer);
+        const start = route[0];
+        const end = route[route.length - 1];
+        L.circleMarker(start, { radius: 7, color: '#fff', weight: 3, fillColor: '#188f80', fillOpacity: 1 })
+          .bindTooltip('Route start').addTo(routeLayer);
+        L.marker(end, { icon: L.divIcon({ className: '', html: '<div class="destination-dot"></div>',
+          iconSize: [26, 26], iconAnchor: [13, 13] }) }).bindTooltip('Destination').addTo(routeLayer);
+        boundsPoints = line.getLatLngs();
+      }
+      if (current) {
+        L.marker(current, { icon: L.divIcon({ className: '', html: '<div class="current-dot"></div>',
+          iconSize: [28, 28], iconAnchor: [14, 14] }) }).bindTooltip('Your current location').addTo(routeLayer);
+        boundsPoints.push(L.latLng(current[0], current[1]));
+      }
+      if (boundsPoints.length && !hasFitRoute) {
+        map.fitBounds(L.latLngBounds(boundsPoints), { padding: [24, 24], maxZoom: 17 });
+        hasFitRoute = route.length > 1;
+      }
+      if (current && hasFitRoute) map.panTo(current, { animate: true, duration: 0.4 });
+      else if (current && route.length < 2) map.setView(current, 16);
+      setTimeout(() => map.invalidateSize(), 100);
+    };
+  </script>
+</body>
+</html>

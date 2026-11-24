@@ -14,19 +14,23 @@ To make a debug APK in Android Studio, choose **Build → Build App Bundle(s) / 
 
 ## Features in this Android version
 
-- Destination text entry and Android speech recognition, followed by Google Maps walking directions. The app opens Google Maps when installed and falls back to the browser Maps URL otherwise; this does not need a Maps API key.
+- Destination text entry and Android speech recognition, followed by an embedded OpenStreetMap view with a pedestrian route and spoken turn cues. Drishti does not launch Google Maps or another navigation app.
 - Save home from the phone's current GPS fix and route there with a home button or phrases such as “take me back to home.”
-- A location foreground service records GPS breadcrumbs and available step-sensor events while Google Maps is in front. Large obstacle detections can add occasional notes beside the current GPS point. Data is saved in app-private storage on the phone.
+- A location foreground service records GPS breadcrumbs and available step-sensor events during a route. Large obstacle detections can add occasional notes beside the current GPS point. Recorded path and home data stay in app-private storage on the phone.
 - CameraX live camera with ML Kit object tracking and broad category labels, bounding boxes, spoken left/ahead/right cues, phone vibration, and alert notifications that a supported companion app may mirror to a watch.
 - Earbuds use the phone's current Bluetooth audio route. The Devices screen opens Android Bluetooth settings and explains Huawei Health notification mirroring for the Watch Fit 2.
 - Triple-tap the `DRISHTI` title inside the open app to start obstacle awareness. Android does not provide ordinary apps a reliable power-button triple-click event.
 - White, charcoal, and mint UI with large controls and “Developed by Agraj.”
 
+## In-app routing and map data
+
+Map tiles are loaded from OpenStreetMap's standard tile service and displayed inside a WebView in Drishti. The route is calculated by the public Valhalla demo server with its pedestrian `blind` costing profile. This asks for accessibility-oriented pedestrian instructions where available, but map coverage and individual instructions may be incomplete. Route requests send the current and destination coordinates to that public service. Its public endpoint is best-effort and has no availability guarantee. OSM tiles also require internet access and are subject to the [tile usage policy](https://operations.osmfoundation.org/policies/tiles/); attribution is shown in the map. The project should move to a managed routing/tile service before public-scale use.
+
 ## Limits to keep in mind
 
-Google ML Kit's built-in detector is on-device AI, but it returns a limited number of tracked objects and only broad labels such as food, plants, places, and home/fashion goods. It cannot detect every object or guarantee hazard detection. The object model is bundled with the app, so camera analysis can run offline after installation. Keep using your usual cane, guide dog, or other mobility aid. Drishti does not provide reliable distance measurement or turn-by-turn instructions inside the app.
+Google ML Kit's built-in detector is on-device AI, but it returns a limited number of tracked objects and only broad labels such as food, plants, places, and home/fashion goods. It cannot detect every object or guarantee hazard detection. The object model is bundled with the app, so camera analysis can run offline after installation. Keep using your usual cane, guide dog, or other mobility aid.
 
-Drishti vibrates the phone. It cannot directly drive the Huawei Watch Fit 2 motor; alerts may be mirrored by Huawei Health depending on phone/watch settings. Android may limit GPS or notifications based on permissions, battery settings, and device firmware.
+Obstacle vibration has four levels based on the detected object's bounding-box area in the camera view. A bigger box often means an object appears closer, but this is not a distance measurement: perspective, object size, camera field of view, and missed detections can make the estimate wrong. Hardware controls the actual vibration strength. Drishti vibrates the phone; it cannot directly drive the Huawei Watch Fit 2 motor. Android notifications may be mirrored by Huawei Health depending on phone/watch settings. Android may limit GPS or notifications based on permissions, battery settings, and device firmware.
 
 ## Build configuration
 

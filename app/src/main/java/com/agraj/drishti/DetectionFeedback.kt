@@ -39,6 +39,8 @@ class DetectionFeedback(context: Context) : TextToSpeech.OnInitListener {
     private var speechReady = false
     private var lastAlertAt = 0L
     private var lastSpeechAt = 0L
+    private var lastProximityLevel = -1
+    private var lastSpokenLevel = -1
     private var lastWatchAlertAt = 0L
 
     init {
@@ -62,9 +64,17 @@ class DetectionFeedback(context: Context) : TextToSpeech.OnInitListener {
     fun onFrame(detections: List<DetectionBox>) {
         val closestVisualCandidate = detections.maxByOrNull { it.area } ?: return
         val now = System.currentTimeMillis()
-        val urgent = closestVisualCandidate.area >= 0.12f
-        if (now - lastAlertAt < (if (urgent) 1_300 else 2_500)) return
+        val level = proximityLevel(closestVisualCandidate.area)
+        val urgent = level >= 2
+        val cooldown = when (level) {
+            3 -> 850L
+            2 -> 1_300L
+            1 -> 1_900L
+            else -> 2_500L
+        }
+        if (now - lastAlertAt < cooldown && level <= lastProximityLevel) return
         lastAlertAt = now
+        lastProximityLevel = level
 
         val direction = when {
             closestVisualCandidate.centerX < 0.38f -> "left"
@@ -73,18 +83,25 @@ class DetectionFeedback(context: Context) : TextToSpeech.OnInitListener {
         }
         val category = closestVisualCandidate.label.takeIf { it.isNotBlank() } ?: "possible obstacle"
         if (urgent) WalkData.recordObstacle(category, direction)
-        vibrate(direction, urgent)
-        if (speechReady && now - lastSpeechAt >= 2_500L) {
-            textToSpeech?.speak("$category, $direction", TextToSpeech.QUEUE_FLUSH, null, "drishti-obstacle")
+        vibrate(direction, level)
+        if (speechReady && (level > lastSpokenLevel || now - lastSpeechAt >= 2_500L)) {
+            val proximityCue = when (level) {
+                3 -> "large appearing object, very close"
+                2 -> "object appears close"
+                1 -> "object ahead"
+                else -> "object detected"
+            }
+            textToSpeech?.speak("$proximityCue, $category, $direction. Check your path.", TextToSpeech.QUEUE_FLUSH, null, "drishti-obstacle")
             lastSpeechAt = now
+            lastSpokenLevel = level
         }
-        if (urgent && now - lastWatchAlertAt >= 8_000L) {
+        if (level >= 3 && now - lastWatchAlertAt >= 8_000L) {
             postWatchMirrorAlert(category, direction)
             lastWatchAlertAt = now
         }
     }
 
-    fun testPulse() = vibrate("ahead", true)
+    fun testPulse() = vibrate("ahead", 3)
 
     fun close() {
         textToSpeech?.stop()
@@ -92,22 +109,40 @@ class DetectionFeedback(context: Context) : TextToSpeech.OnInitListener {
         textToSpeech = null
     }
 
-    private fun vibrate(direction: String, urgent: Boolean) {
+    private fun vibrate(direction: String, level: Int) {
         if (!vibrator.hasVibrator()) return
         val repeatCount = when (direction) {
             "left" -> 1
             "right" -> 3
             else -> 2
         }
-        val pulse = if (urgent) 240L else 140L
+        val pulse = when (level.coerceIn(0, 3)) {
+            3 -> 260L
+            2 -> 190L
+            1 -> 135L
+            else -> 90L
+        }
+        val strength = when (level.coerceIn(0, 3)) {
+            3 -> 255
+            2 -> 205
+            1 -> 145
+            else -> 90
+        }
         val timings = LongArray(repeatCount * 2 + 1)
         val amplitudes = IntArray(timings.size)
         for (index in 0 until repeatCount) {
             timings[index * 2 + 1] = pulse
             if (index * 2 + 2 < timings.lastIndex) timings[index * 2 + 2] = 100L
-            amplitudes[index * 2 + 1] = if (urgent) 255 else 180
+            amplitudes[index * 2 + 1] = strength
         }
         vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
+    }
+
+    private fun proximityLevel(area: Float): Int = when {
+        area >= 0.24f -> 3
+        area >= 0.12f -> 2
+        area >= 0.04f -> 1
+        else -> 0
     }
 
     private fun postWatchMirrorAlert(label: String, direction: String) {
@@ -122,7 +157,7 @@ class DetectionFeedback(context: Context) : TextToSpeech.OnInitListener {
         )
         val notification = Notification.Builder(appContext, ALERT_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle("Possible obstacle nearby")
+            .setContentTitle("Possible close obstacle")
             .setContentText("$label, $direction. Check your surroundings.")
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)

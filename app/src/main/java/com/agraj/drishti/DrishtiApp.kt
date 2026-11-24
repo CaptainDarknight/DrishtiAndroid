@@ -2,14 +2,12 @@ package com.agraj.drishti
 
 import android.Manifest
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
-import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Handler
@@ -126,6 +124,9 @@ fun DrishtiApp(feedback: DetectionFeedback) {
     var destination by rememberSaveable { mutableStateOf("") }
     var screenMessage by rememberSaveable { mutableStateOf("") }
     var permissionMessage by rememberSaveable { mutableStateOf("") }
+    var navigationDestination by rememberSaveable { mutableStateOf<String?>(null) }
+    var navigationLabel by rememberSaveable { mutableStateOf("") }
+    var navigationSession by rememberSaveable { mutableIntStateOf(0) }
     var pendingPermissionAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingPermissionGate by remember { mutableStateOf<((Map<String, Boolean>) -> Boolean)?>(null) }
 
@@ -172,16 +173,15 @@ fun DrishtiApp(feedback: DetectionFeedback) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-    fun startTrackingAndOpenMaps(query: String) {
+    fun startTrackingAndNavigate(query: String, label: String) {
         try {
             if (!WalkData.isTracking) WalkData.beginTrip()
             val serviceIntent = Intent(context, WalkTrackingService::class.java).setAction(WalkTrackingService.ACTION_START)
             ContextCompat.startForegroundService(context, serviceIntent)
-            if (openGoogleMaps(context, query)) {
-                screenMessage = "Google Maps opened. Drishti is recording the GPS path while the walk is active."
-            } else {
-                screenMessage = "Walk recording started, but no map app could open the route. Install Google Maps or check your connection."
-            }
+            navigationDestination = query
+            navigationLabel = label
+            navigationSession++
+            screenMessage = "In-app walking guidance started. Drishti is recording your GPS path."
         } catch (_: SecurityException) {
             screenMessage = "Allow location access before starting a recorded walking route."
         } catch (_: RuntimeException) {
@@ -196,7 +196,7 @@ fun DrishtiApp(feedback: DetectionFeedback) {
             return
         }
         withPermissions(locationPermissions(), { hasLocationPermission() }) {
-            startTrackingAndOpenMaps("${home.latitude},${home.longitude}")
+            startTrackingAndNavigate("${home.latitude},${home.longitude}", "Home")
         }
     }
 
@@ -224,7 +224,7 @@ fun DrishtiApp(feedback: DetectionFeedback) {
             return
         }
         withPermissions(locationPermissions(), { hasLocationPermission() }) {
-            startTrackingAndOpenMaps(cleaned)
+            startTrackingAndNavigate(cleaned, cleaned)
         }
     }
 
@@ -295,6 +295,23 @@ fun DrishtiApp(feedback: DetectionFeedback) {
             onClose = { cameraOpen = false },
             onDetectionFrame = feedback::onFrame,
             message = permissionMessage
+        )
+        return
+    }
+
+    val routeDestination = navigationDestination
+    if (routeDestination != null) {
+        WalkingNavigationScreen(
+            destination = routeDestination,
+            destinationLabel = navigationLabel,
+            session = navigationSession,
+            currentLocation = WalkData.lastLocation,
+            onEnd = {
+                context.stopService(Intent(context, WalkTrackingService::class.java))
+                navigationDestination = null
+                screenMessage = "Navigation ended. Your GPS path and steps remain saved on this phone."
+            },
+            onRecalculate = { navigationSession++ }
         )
         return
     }
@@ -425,7 +442,7 @@ private fun HomeScreen(
                     keyboardActions = KeyboardActions(onGo = { onRoute() }),
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Mint, cursorColor = Mint)
                 )
-                PrimaryButton("Open walking route in Google Maps", "↗", onRoute)
+                PrimaryButton("Start in-app walking navigation", "↗", onRoute)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryButton("Save home", "⌂", onSaveHome, Modifier.weight(1f))
                     SecondaryButton("Go home", "↶", onGoHome, Modifier.weight(1f), enabled = home != null)
@@ -522,9 +539,11 @@ private fun DevicesScreen(modifier: Modifier, message: String, onBluetooth: () -
 private fun HelpScreen(modifier: Modifier) {
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         ScreenHeader("Help & safety", "?", "Use Drishti as an assistive tool")
-        InfoCard("Routes and home", "Drishti opens Google Maps walking directions. Save home from your current GPS location; say or type “take me back home” to start a route there.") { }
+        InfoCard("Routes and home", "Maps and walking guidance stay inside Drishti. Save home from your current GPS location; say or type “take me back home” to start an accessible pedestrian route with spoken turn cues.") { }
         InfoCard("AI object detection", "The on-device ML Kit model detects and tracks objects, with broad categories for some detections. It can miss hazards, labels, and distances. Keep using your cane, guide dog, or other usual mobility aid.") { }
-        InfoCard("Path recording", "When a walk starts, Android keeps a location foreground service running while Google Maps is open. Steps use the phone’s step sensor when available and permitted. Route points stay on this phone.") { }
+        InfoCard("Path recording", "When a route starts, Android keeps a location foreground service running while Drishti is open or in the background. Steps use the phone’s step sensor when available and permitted. Recorded path points stay on this phone.") { }
+        InfoCard("Map and guidance", "The in-app map uses OpenStreetMap tiles. Route calculation sends your start and destination coordinates to a public Valhalla demo service. GPS and route data can be wrong, and public routing may be unavailable.") { }
+        InfoCard("Vibration range", "Haptic strength increases with the detected object's apparent camera-frame size. This is only a rough visual closeness cue: the camera does not measure distance, and objects can be missed or misjudged.") { }
         InfoCard("Triple tap", "Triple tap the DRISHTI title while this app is open to start obstacle awareness. Android apps cannot reliably monitor the phone’s power button.") { }
         SafetyNote()
         Text("Developed by Agraj", color = Muted, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
@@ -570,8 +589,9 @@ private fun CameraScreen(onClose: () -> Unit, onDetectionFrame: (List<DetectionB
                 Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val main = detections.maxByOrNull { it.area }
                     Text(main?.let { "Possible ${it.label}" } ?: "Scanning the path", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    Text(main?.let { directionFor(it) } ?: cameraMessage, color = Color(0xFFE4E8E9), fontSize = 14.sp)
+                    Text(main?.let { "${proximityDescription(it)} · ${directionFor(it)}" } ?: cameraMessage, color = Color(0xFFE4E8E9), fontSize = 14.sp)
                     if (message.isNotBlank()) Text(message, color = Color(0xFFFFD08A), fontSize = 12.sp)
+                    Text("Haptic level follows apparent box size. It is not a measured distance.", color = Color(0xFFFFD08A), fontSize = 12.sp)
                     Text("AI can miss hazards. Continue using your usual mobility aid.", color = Color(0xFFFFD08A), fontSize = 12.sp)
                 }
             }
@@ -742,23 +762,11 @@ private fun directionFor(box: DetectionBox): String = when {
     else -> "Possible object ahead · listen for the spoken cue"
 }
 
-private fun openGoogleMaps(context: Context, destination: String): Boolean {
-    val navigationUri = Uri.parse("google.navigation:q=${Uri.encode(destination)}&mode=w")
-    val googleMapsIntent = Intent(Intent.ACTION_VIEW, navigationUri).setPackage("com.google.android.apps.maps")
-    return try {
-        context.startActivity(googleMapsIntent)
-        true
-    } catch (_: ActivityNotFoundException) {
-        val webUri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=${Uri.encode(destination)}&travelmode=walking")
-        try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
-            true
-        } catch (_: ActivityNotFoundException) {
-            false
-        }
-    } catch (_: SecurityException) {
-        false
-    }
+private fun proximityDescription(box: DetectionBox): String = when {
+    box.area >= 0.24f -> "Appears very close · strongest vibration"
+    box.area >= 0.12f -> "Appears close · strong vibration"
+    box.area >= 0.04f -> "Medium visual size · medium vibration"
+    else -> "Small visual size · light vibration"
 }
 
 private fun findCurrentLocation(context: Context, completion: (Location?) -> Unit) {

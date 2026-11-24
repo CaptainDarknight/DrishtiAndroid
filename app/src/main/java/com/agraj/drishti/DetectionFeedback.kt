@@ -23,7 +23,19 @@ data class DetectionBox(
     val confidence: Float
 ) {
     val centerX: Float get() = (left + right) / 2f
+    val centerY: Float get() = (top + bottom) / 2f
     val area: Float get() = (right - left).coerceAtLeast(0f) * (bottom - top).coerceAtLeast(0f)
+
+    /** Perspective-shaped corridor centered on the direction the camera faces. */
+    fun overlapsForwardPath(): Boolean {
+        val boxWidth = (right - left).coerceAtLeast(0f)
+        if (boxWidth <= 0f) return false
+        val halfCorridor = 0.14f + 0.20f * centerY.coerceIn(0f, 1f)
+        val corridorLeft = 0.5f - halfCorridor
+        val corridorRight = 0.5f + halfCorridor
+        val overlap = (minOf(right, corridorRight) - maxOf(left, corridorLeft)).coerceAtLeast(0f)
+        return overlap / boxWidth >= 0.35f
+    }
 }
 
 class DetectionFeedback(context: Context) : TextToSpeech.OnInitListener {
@@ -42,6 +54,7 @@ class DetectionFeedback(context: Context) : TextToSpeech.OnInitListener {
     private var lastProximityLevel = -1
     private var lastSpokenLevel = -1
     private var lastWatchAlertAt = 0L
+    private var pendingAnnouncement: String? = null
 
     init {
         val channel = NotificationChannel(
@@ -58,7 +71,21 @@ class DetectionFeedback(context: Context) : TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         speechReady = status == TextToSpeech.SUCCESS
-        if (speechReady) textToSpeech?.language = Locale.getDefault()
+        if (speechReady) {
+            textToSpeech?.language = Locale.getDefault()
+            pendingAnnouncement?.let { message ->
+                textToSpeech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "drishti-camera-start")
+                pendingAnnouncement = null
+            }
+        }
+    }
+
+    fun announce(message: String) {
+        if (speechReady) {
+            textToSpeech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "drishti-camera-start")
+        } else {
+            pendingAnnouncement = message
+        }
     }
 
     fun onFrame(detections: List<DetectionBox>) {

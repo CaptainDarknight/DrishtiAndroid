@@ -27,7 +27,7 @@ android {
 
 dependencies {
     // Compose 1.11.x stays compatible with API 36 and AGP 8.13.
-    implementation(platform("androidx.compose:compose-bom:2026.07.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.06.00"))
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.10.0")

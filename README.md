@@ -34,6 +34,6 @@ Drishti vibrates the phone. It cannot directly drive the Huawei Watch Fit 2 moto
 - `targetSdk`: 36
 - `minSdk`: 26
 - Android Gradle Plugin 8.13.2 / Gradle 8.13 / JDK 17
-- Compose BOM 2026.07.00, Lifecycle 2.10.0, CameraX 1.6.2, and ML Kit Object Detection 17.0.2
+- Compose BOM 2026.06.00, Lifecycle 2.10.0, CameraX 1.6.2, and ML Kit Object Detection 17.0.2
 
 The optional GitHub Actions workflow builds a debug APK when this folder is pushed as the root of its own GitHub repository. The artifact is named `drishti-android-debug-apk`.

@@ -6,12 +6,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : ComponentActivity() {
+    private lateinit var audioController: GuidanceAudioController
+    private lateinit var watchBridge: WatchHapticBridge
     private lateinit var feedback: DetectionFeedback
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WalkData.initialize(applicationContext)
-        feedback = DetectionFeedback(this)
+        audioController = GuidanceAudioController(this).apply {
+            setSpeechRate(WalkData.settings.speechRate)
+        }
+        watchBridge = WatchHapticBridge(this)
+        feedback = DetectionFeedback(this, audioController, watchBridge)
         enableEdgeToEdge()
         setContent {
             DrishtiTheme {
@@ -21,7 +27,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (::feedback.isInitialized) feedback.close()
+        if (::watchBridge.isInitialized) watchBridge.close()
+        if (::audioController.isInitialized) audioController.close()
         super.onDestroy()
     }
 }

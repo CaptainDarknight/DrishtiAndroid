@@ -14,17 +14,17 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.mlkit.vision.MlKitAnalyzer
-import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,34 +49,39 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,11 +89,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.mlkit.vision.objects.ObjectDetection
 import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -120,6 +126,9 @@ fun DrishtiTheme(content: @Composable () -> Unit) {
 fun DrishtiApp(feedback: DetectionFeedback) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val audio = feedback.audio
+    val watch = feedback.watch
+
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var cameraOpen by rememberSaveable { mutableStateOf(false) }
     var destination by rememberSaveable { mutableStateOf("") }
@@ -170,6 +179,12 @@ fun DrishtiApp(feedback: DetectionFeedback) {
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    fun bluetoothPermissions(): List<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    } else {
+        listOf(Manifest.permission.BLUETOOTH, Manifest.permission.BLUETOOTH_ADMIN)
+    }
+
     fun hasLocationPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -194,6 +209,7 @@ fun DrishtiApp(feedback: DetectionFeedback) {
         val home = WalkData.home
         if (home == null) {
             screenMessage = "Save your home location first."
+            feedback.announce(screenMessage)
             return
         }
         withPermissions(locationPermissions(), { hasLocationPermission() }) {
@@ -205,6 +221,7 @@ fun DrishtiApp(feedback: DetectionFeedback) {
         val query = rawDestination.trim()
         if (query.isEmpty()) {
             screenMessage = "Enter or speak a destination first."
+            feedback.announce(screenMessage)
             return
         }
         val normalized = query.lowercase(Locale.getDefault()).trim().trimEnd('.', '!', '?')
@@ -217,7 +234,11 @@ fun DrishtiApp(feedback: DetectionFeedback) {
             return
         }
         var cleaned = query
-        listOf("please take me to ", "can you take me to ", "i want to go to ", "take me back to ", "take back to ", "take me to ", "navigate to ", "go to ", "directions to ").firstOrNull { normalized.startsWith(it) }?.let { prefix ->
+        listOf(
+            "please take me to ", "can you take me to ", "i want to go to ",
+            "take me back to ", "take back to ", "take me to ",
+            "navigate to ", "go to ", "directions to "
+        ).firstOrNull { normalized.startsWith(it) }?.let { prefix ->
             cleaned = query.drop(prefix.length).trim()
         }
         if (cleaned.equals("home", ignoreCase = true)) {
@@ -238,6 +259,7 @@ fun DrishtiApp(feedback: DetectionFeedback) {
                 } else {
                     WalkData.saveHome(location)
                     screenMessage = "Home saved on this phone."
+                    feedback.announce(screenMessage)
                 }
             }
         }
@@ -269,7 +291,12 @@ fun DrishtiApp(feedback: DetectionFeedback) {
     }
 
     fun openCamera() {
-        withPermissions(listOf(Manifest.permission.CAMERA), {
+        val perms = buildList {
+            add(Manifest.permission.CAMERA)
+            if (WalkData.settings.handsFreeVoiceConfirm) add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        withPermissions(perms, {
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         }) {
             permissionMessage = ""
@@ -278,8 +305,15 @@ fun DrishtiApp(feedback: DetectionFeedback) {
         }
     }
 
+    // Keep screen awake during camera obstacle scanning or active walking navigation.
+    val keepScreenOn = cameraOpen || navigationDestination != null
     SideEffect {
         activity?.window?.let { window ->
+            if (keepScreenOn) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
             val bars = WindowInsetsCompat.Type.systemBars()
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             if (cameraOpen) {
@@ -293,9 +327,11 @@ fun DrishtiApp(feedback: DetectionFeedback) {
 
     if (cameraOpen) {
         CameraScreen(
-            onClose = { cameraOpen = false },
-            onDetectionFrame = feedback::onFrame,
-            onAnnounce = feedback::announce,
+            feedback = feedback,
+            onClose = {
+                feedback.resetSession()
+                cameraOpen = false
+            },
             message = permissionMessage
         )
         return
@@ -308,10 +344,17 @@ fun DrishtiApp(feedback: DetectionFeedback) {
             destinationLabel = navigationLabel,
             session = navigationSession,
             currentLocation = WalkData.lastLocation,
+            feedback = feedback,
+            onRequestCameraPermission = { onGranted ->
+                withPermissions(listOf(Manifest.permission.CAMERA), {
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                }, onGranted)
+            },
             onEnd = {
                 context.stopService(Intent(context, WalkTrackingService::class.java))
                 navigationDestination = null
                 screenMessage = "Navigation ended. Your GPS path and steps remain saved on this phone."
+                feedback.announce("Navigation ended.")
             },
             onRecalculate = { navigationSession++ }
         )
@@ -322,8 +365,8 @@ fun DrishtiApp(feedback: DetectionFeedback) {
         containerColor = Background,
         bottomBar = {
             NavigationBar(containerColor = White, tonalElevation = 2.dp) {
-                val labels = listOf("Home", "My Walk", "Devices", "Help")
-                val marks = listOf("⌂", "◉", "⌁", "?")
+                val labels = listOf("Home", "My Walk", "Devices", "Settings")
+                val marks = listOf("⌂", "◉", "⌁", "⚙")
                 labels.forEachIndexed { index, label ->
                     NavigationBarItem(
                         selected = activeTab == index,
@@ -342,7 +385,15 @@ fun DrishtiApp(feedback: DetectionFeedback) {
                 onDestinationChange = { destination = it },
                 status = screenMessage.ifBlank { permissionMessage.ifBlank { WalkData.message } },
                 home = WalkData.home,
+                earbudsConnected = audio.earbudsConnected,
+                audioRouteLabel = audio.audioRouteLabel,
+                watchConnected = watch.directBleConnected,
+                watchName = watch.connectedWatchName,
                 onRoute = { routeToDestination(destination) },
+                onSelectRecent = { saved ->
+                    destination = saved.label
+                    routeToDestination(saved.query)
+                },
                 onVoice = ::startVoiceSearch,
                 onSaveHome = ::saveHomeFromLocation,
                 onGoHome = ::routeToHome,
@@ -357,12 +408,19 @@ fun DrishtiApp(feedback: DetectionFeedback) {
                 onStopWalk = {
                     context.stopService(Intent(context, WalkTrackingService::class.java))
                     screenMessage = "Walk paused. Your GPS path and steps remain saved on this phone."
+                },
+                onClearLog = {
+                    WalkData.clearWalkLog()
+                    screenMessage = WalkData.message
                 }
             )
             2 -> DevicesScreen(
                 modifier = Modifier.padding(padding),
+                audio = audio,
+                watch = watch,
+                feedback = feedback,
                 message = screenMessage.ifBlank { permissionMessage },
-                onBluetooth = {
+                onBluetoothSettings = {
                     runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
                         .onFailure { screenMessage = "Could not open Bluetooth settings." }
                 },
@@ -370,12 +428,33 @@ fun DrishtiApp(feedback: DetectionFeedback) {
                     if (Build.VERSION.SDK_INT >= 33) {
                         withPermissions(listOf(Manifest.permission.POST_NOTIFICATIONS), {
                             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-                        }) { screenMessage = "Allow Drishti alerts in Android notification settings so a paired watch can mirror them." }
-                    } else screenMessage = "Drishti can send alerts. Watch mirroring depends on your watch companion app."
+                        }) {
+                            screenMessage = "Notifications allowed. Enable Drishti mirroring in Huawei Health or your watch app."
+                        }
+                    } else {
+                        screenMessage = "Drishti alerts are enabled. Enable mirroring in your watch companion app."
+                    }
                 },
-                onTestPulse = feedback::testPulse
+                onScanWatches = {
+                    withPermissions(bluetoothPermissions(), { watch.hasConnectPermission() }) {
+                        watch.startBleScan()
+                    }
+                },
+                onRefreshBonded = {
+                    withPermissions(bluetoothPermissions(), { watch.hasConnectPermission() }) {
+                        watch.refreshBondedWatches()
+                    }
+                }
             )
-            else -> HelpScreen(modifier = Modifier.padding(padding))
+            else -> SettingsAndHelpScreen(
+                modifier = Modifier.padding(padding),
+                audio = audio,
+                onRequestMic = { onGranted ->
+                    withPermissions(listOf(Manifest.permission.RECORD_AUDIO), {
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    }, onGranted)
+                }
+            )
         }
     }
 }
@@ -387,7 +466,12 @@ private fun HomeScreen(
     onDestinationChange: (String) -> Unit,
     status: String,
     home: RoutePoint?,
+    earbudsConnected: Boolean,
+    audioRouteLabel: String,
+    watchConnected: Boolean,
+    watchName: String,
     onRoute: () -> Unit,
+    onSelectRecent: (SavedDestination) -> Unit,
     onVoice: () -> Unit,
     onSaveHome: () -> Unit,
     onGoHome: () -> Unit,
@@ -395,10 +479,13 @@ private fun HomeScreen(
     onTripleTapTitle: () -> Unit
 ) {
     var tapCount by remember { mutableIntStateOf(0) }
-    var lastTap by remember { mutableStateOf(0L) }
+    var lastTap by remember { mutableLongStateOf(0L) }
     Column(
-        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Surface(color = Ink, shape = CircleShape, modifier = Modifier.size(48.dp)) {
@@ -414,7 +501,10 @@ private fun HomeScreen(
                         val now = android.os.SystemClock.elapsedRealtime()
                         tapCount = if (now - lastTap < 650) tapCount + 1 else 1
                         lastTap = now
-                        if (tapCount >= 3) { tapCount = 0; onTripleTapTitle() }
+                        if (tapCount >= 3) {
+                            tapCount = 0
+                            onTripleTapTitle()
+                        }
                     }
                 )
                 Text(greeting(), color = Muted, fontSize = 13.sp)
@@ -422,13 +512,47 @@ private fun HomeScreen(
             Text("Developed by Agraj", color = Muted, fontSize = 11.sp, maxLines = 2)
         }
 
+        // Audio + Watch readiness pills
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                color = if (earbudsConnected) Color(0xFFDDF5F0) else White,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    if (earbudsConnected) "🎧 $audioRouteLabel" else "🔊 $audioRouteLabel",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                )
+            }
+            Surface(
+                color = if (watchConnected) Color(0xFFDDF5F0) else White,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    if (watchConnected) "⌚ BLE: $watchName" else "⌚ Watch: Mirror alerts",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                )
+            }
+        }
+
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Ready to go?", fontSize = 31.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp)
-            Text("Choose a place or head back to your saved home.", color = Muted, fontSize = 15.sp)
+            Text("Ready to go?", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp)
+            Text("Hear spoken directions in your earbuds and path obstacle alerts.", color = Muted, fontSize = 15.sp)
         }
 
         Card(shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = White)) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = destination,
                     onValueChange = onDestinationChange,
@@ -438,19 +562,36 @@ private fun HomeScreen(
                     label = { Text("Destination") },
                     placeholder = { Text("Library, station, or an address") },
                     trailingIcon = {
-                        TextButton(onClick = onVoice) { Text("🎙", fontSize = 20.sp) }
+                        TextButton(
+                            onClick = onVoice,
+                            modifier = Modifier.semantics { contentDescription = "Speak destination" }
+                        ) { Text("🎙", fontSize = 20.sp) }
                     },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { onRoute() }),
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Mint, cursorColor = Mint)
                 )
+                if (WalkData.recentDestinations.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        WalkData.recentDestinations.forEach { saved ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onSelectRecent(saved) },
+                                label = { Text(saved.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            )
+                        }
+                    }
+                }
                 PrimaryButton("Start in-app walking navigation", "↗", onRoute)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryButton("Save home", "⌂", onSaveHome, Modifier.weight(1f))
                     SecondaryButton("Go home", "↶", onGoHome, Modifier.weight(1f), enabled = home != null)
                 }
                 Text(
-                    home?.let { "Home is saved on this phone · ${"%.4f".format(it.latitude)}, ${"%.4f".format(it.longitude)}" }
+                    home?.let { "Home saved · ${"%.4f".format(it.latitude)}, ${"%.4f".format(it.longitude)}" }
                         ?: "Save your current location so Drishti can route you home later.",
                     color = Muted,
                     fontSize = 12.sp
@@ -461,11 +602,15 @@ private fun HomeScreen(
         Card(shape = RoundedCornerShape(25.dp), colors = CardDefaults.cardColors(containerColor = Ink)) {
             Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("◉  OBSTACLE AWARENESS", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Text("Look ahead. Hear the cue.", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("Live camera detection, direction cues, and vibration alerts.", color = Color(0xFFD5D9DC), fontSize = 14.sp)
+                Text("Look ahead. Hear & feel your path.", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Detects objects in your forward walking corridor, adjusts phone & watch vibration by closeness, and asks \"Did you get it?\"",
+                    color = Color(0xFFD5D9DC),
+                    fontSize = 14.sp
+                )
                 Button(
                     onClick = onCamera,
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)
                 ) { Text("Start obstacle awareness", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -473,7 +618,7 @@ private fun HomeScreen(
         }
 
         Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = White)) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("TODAY’S WALK", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     MetricTile("${WalkData.steps}", "Steps", Modifier.weight(1f))
@@ -488,14 +633,42 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun WalkScreen(modifier: Modifier, status: String, onStartRoute: () -> Unit, onCamera: () -> Unit, onStopWalk: () -> Unit) {
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        ScreenHeader("My Walk", "◉", "Your recorded steps and GPS path")
+private fun WalkScreen(
+    modifier: Modifier,
+    status: String,
+    onStartRoute: () -> Unit,
+    onCamera: () -> Unit,
+    onStopWalk: () -> Unit,
+    onClearLog: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp)
+    ) {
+        ScreenHeader("My Walk", "◉", "Your recorded steps, GPS path, and obstacles")
         Card(shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = Ink)) {
             Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (WalkData.isTracking) "WALK RECORDING" else "WALK SUMMARY", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Text(String.format(Locale.getDefault(), "%.2f km", WalkData.routeKilometers()), color = White, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold)
-        Text("GPS path saved locally · ${WalkData.route.count { it.event == null }} location points", color = Color.LightGray, fontSize = 14.sp)
+                Text(
+                    if (WalkData.isTracking) "WALK RECORDING" else "WALK SUMMARY",
+                    color = Mint,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp
+                )
+                Text(
+                    String.format(Locale.getDefault(), "%.2f km", WalkData.routeKilometers()),
+                    color = White,
+                    fontSize = 38.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    "GPS path saved locally · ${WalkData.route.count { it.event == null }} location points",
+                    color = Color.LightGray,
+                    fontSize = 14.sp
+                )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -507,7 +680,33 @@ private fun WalkScreen(modifier: Modifier, status: String, onStartRoute: () -> U
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = White)) {
                 Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("RECENT OBSTACLE NOTES", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                    notes.forEach { note -> Text("${note.event} · ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(note.time))}", fontSize = 14.sp) }
+                    notes.forEach { note ->
+                        Text(
+                            "${note.event} · ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(note.time))}",
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            }
+        }
+        if (WalkData.walkHistory.isNotEmpty()) {
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = White)) {
+                Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("PREVIOUS WALKS", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    WalkData.walkHistory.take(5).forEach { trip ->
+                        val dateText = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(trip.endedAt))
+                        Text(
+                            String.format(
+                                Locale.getDefault(),
+                                "%s · %.2f km · %d steps · %d alerts",
+                                dateText,
+                                trip.distanceKm,
+                                trip.steps,
+                                trip.obstacleCount
+                            ),
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         }
@@ -515,105 +714,352 @@ private fun WalkScreen(modifier: Modifier, status: String, onStartRoute: () -> U
         PrimaryButton("Start obstacle awareness", "◉", onCamera)
         if (WalkData.isTracking) SecondaryButton("Stop path recording", "■", onStopWalk, Modifier.fillMaxWidth())
         else PrimaryButton("Continue walking route", "↗", onStartRoute)
+        if (WalkData.route.isNotEmpty() || WalkData.walkHistory.isNotEmpty() || WalkData.steps > 0) {
+            OutlinedButton(
+                onClick = onClearLog,
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) { Text("Clear saved walk log") }
+        }
         SafetyNote()
     }
 }
 
 @Composable
-private fun DevicesScreen(modifier: Modifier, message: String, onBluetooth: () -> Unit, onNotifications: () -> Unit, onTestPulse: () -> Unit) {
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
-        ScreenHeader("Devices & audio", "⌁", "Earbuds and wearable alerts")
-        InfoCard("Bluetooth earbuds", "Pair earbuds in Android Bluetooth settings. Spoken cues use the phone’s active audio route, including connected earbuds.") {
-            PrimaryButton("Open Bluetooth settings", "⌁", onBluetooth)
+private fun DevicesScreen(
+    modifier: Modifier,
+    audio: GuidanceAudioController,
+    watch: WatchHapticBridge,
+    feedback: DetectionFeedback,
+    message: String,
+    onBluetoothSettings: () -> Unit,
+    onNotifications: () -> Unit,
+    onScanWatches: () -> Unit,
+    onRefreshBonded: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp)
+    ) {
+        ScreenHeader("Devices & audio", "⌁", "Earbuds and smartwatch vibration")
+
+        InfoCard(
+            "Earbuds & stereo cues",
+            "Active output: ${audio.audioRouteLabel}. Directions and obstacle alerts route via Android Navigation audio so connected earbuds play clearly and duck background media."
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                PrimaryButton("Bluetooth settings", "⌁", onBluetoothSettings)
+            }
+            SecondaryButton(
+                "Refresh earbud route",
+                "🎧",
+                {
+                    audio.refreshAudioRoute()
+                    audio.speak(
+                        "Audio route is ${audio.audioRouteLabel}.",
+                        priority = GuidanceAudioController.SpeechPriority.STATUS
+                    )
+                },
+                Modifier.fillMaxWidth()
+            )
         }
-        InfoCard("Huawei Watch Fit 2", "Pair the Fit 2 through Huawei Health, then allow Drishti notifications in Android and enable notification sync in Huawei Health. The watch may mirror obstacle alerts.") {
-            PrimaryButton("Enable notification alerts", "♢", onNotifications)
-            SecondaryButton("Test phone vibration", "∿", onTestPulse, Modifier.fillMaxWidth())
-            Text("Drishti can vibrate the phone. It cannot directly control a Fit 2 vibration motor; mirroring and timing depend on Huawei Health and watch settings.", color = Muted, fontSize = 12.sp)
+
+        InfoCard(
+            "Smartwatch vibration intensity",
+            watch.statusMessage
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                SecondaryButton(
+                    "Test Low (Far)",
+                    "∿",
+                    {
+                        feedback.testPhoneIntensity(high = false)
+                        watch.testWatchIntensity(highIntensity = false)
+                    },
+                    Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        feedback.testPhoneIntensity(high = true)
+                        watch.testWatchIntensity(highIntensity = true)
+                    },
+                    modifier = Modifier.weight(1f).height(52.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = White)
+                ) { Text("∿  Test High (Near)", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                SecondaryButton(
+                    if (watch.isScanning) "Scanning…" else "Scan BLE watches",
+                    "⌚",
+                    onScanWatches,
+                    Modifier.weight(1f),
+                    enabled = !watch.isScanning
+                )
+                SecondaryButton("Paired list", "↻", onRefreshBonded, Modifier.weight(1f))
+            }
+
+            if (watch.discoveredDevices.isNotEmpty()) {
+                Text("AVAILABLE DEVICES (TAP TO CONNECT BLE 0x1802)", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                watch.discoveredDevices.forEach { dev ->
+                    OutlinedButton(
+                        onClick = { watch.connectToWatch(dev.address, dev.name) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        val suffix = if (dev.isBonded) "Paired" else "BLE"
+                        Text("${dev.name} · $suffix", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            PrimaryButton("Allow notification mirroring", "♢", onNotifications)
+            Text(
+                "For Huawei Watch Fit 2: pair in Huawei Health and enable Drishti under Notification Settings. Drishti uses separate Low, Medium, and High vibration channels so near objects trigger stronger alerts than far objects.",
+                color = Muted,
+                fontSize = 12.sp
+            )
         }
-        InfoCard("Other wearables", "Wear OS and other watches use their own pairing apps. Notification mirroring depends on the companion app. Drishti does not create a universal direct watch pairing.") { }
+
         if (message.isNotBlank()) Text(message, color = Muted, fontSize = 13.sp)
         SafetyNote()
     }
 }
 
 @Composable
-private fun HelpScreen(modifier: Modifier) {
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
-        ScreenHeader("Help & safety", "?", "Use Drishti as an assistive tool")
-        InfoCard("Routes and home", "Maps and walking guidance stay inside Drishti. Save home from your current GPS location; say or type “take me back home” to start an accessible pedestrian route with spoken turn cues.") { }
-        InfoCard("AI object detection", "The on-device model can detect up to five visible objects per frame, then Drishti alerts only for boxes that overlap the central forward-path corridor. Its labels are broad and it can miss hazards or misjudge closeness. Keep using your cane, guide dog, or other usual mobility aid.") { }
-        InfoCard("Path recording", "When a route starts, Android keeps a location foreground service running while Drishti is open or in the background. Steps use the phone’s step sensor when available and permitted. Recorded path points stay on this phone.") { }
-        InfoCard("Map and guidance", "The in-app map uses OpenStreetMap tiles. Route calculation sends your start and destination coordinates to a public Valhalla demo service. GPS and route data can be wrong, and public routing may be unavailable.") { }
-        InfoCard("Vibration range", "Haptic strength increases with the detected object's apparent camera-frame size. This is only a rough visual closeness cue: the camera does not measure distance, and objects can be missed or misjudged.") { }
-        InfoCard("Triple tap", "Triple tap the DRISHTI title while this app is open to start obstacle awareness. Android apps cannot reliably monitor the phone’s power button.") { }
+private fun SettingsAndHelpScreen(
+    modifier: Modifier,
+    audio: GuidanceAudioController,
+    onRequestMic: (onGranted: () -> Unit) -> Unit
+) {
+    val settings = WalkData.settings
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp)
+    ) {
+        ScreenHeader("Settings & help", "⚙", "Tune obstacle alerts, voice & safety")
+
+        InfoCard("Path detection sensitivity", settings.sensitivity.description) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                SensitivityPreset.entries.forEach { preset ->
+                    FilterChip(
+                        selected = settings.sensitivity == preset,
+                        onClick = { WalkData.updateSettings { it.copy(sensitivity = preset) } },
+                        label = { Text(preset.title) }
+                    )
+                }
+            }
+        }
+
+        InfoCard("Voice & confirmation", "Configure \"Did you get it?\" prompts and earbud playback.") {
+            SettingToggleRow(
+                title = "Ask \"Did you get it?\"",
+                subtitle = "Prompts you to confirm when a path obstacle is detected",
+                checked = settings.askConfirmationPrompt,
+                onCheckedChange = { enabled ->
+                    WalkData.updateSettings { it.copy(askConfirmationPrompt = enabled) }
+                }
+            )
+            SettingToggleRow(
+                title = "Hands-free voice reply",
+                subtitle = "Listen briefly for \"Yes\" or \"Got it\" after the alert",
+                checked = settings.handsFreeVoiceConfirm,
+                onCheckedChange = { enabled ->
+                    if (enabled) {
+                        onRequestMic {
+                            WalkData.updateSettings { it.copy(handsFreeVoiceConfirm = true) }
+                        }
+                    } else {
+                        WalkData.updateSettings { it.copy(handsFreeVoiceConfirm = false) }
+                    }
+                }
+            )
+            SettingToggleRow(
+                title = "Spatial stereo earbuds",
+                subtitle = "Pans left/right alerts toward the matching earbud",
+                checked = settings.spatialEarbudsPanning,
+                onCheckedChange = { enabled ->
+                    WalkData.updateSettings { it.copy(spatialEarbudsPanning = enabled) }
+                }
+            )
+            SettingToggleRow(
+                title = "Watch notification mirroring",
+                subtitle = "Send Low/Medium/High obstacle alerts to companion watch apps",
+                checked = settings.watchMirrorNotificationsEnabled,
+                onCheckedChange = { enabled ->
+                    WalkData.updateSettings { it.copy(watchMirrorNotificationsEnabled = enabled) }
+                }
+            )
+            Text(
+                "Speech speed: ${String.format(Locale.getDefault(), "%.2fx", settings.speechRate)}",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Slider(
+                value = settings.speechRate,
+                onValueChange = { rate ->
+                    WalkData.updateSettings { it.copy(speechRate = rate) }
+                    audio.setSpeechRate(rate)
+                },
+                valueRange = 0.75f..1.5f
+            )
+        }
+
+        InfoCard("How Drishti works", "The on-device detector filters objects to your forward walking corridor, scales phone and watch vibration intensity by apparent closeness, speaks directional avoidance cues into your earbuds, and asks \"Did you get it?\" so you can confirm by voice or tap.") { }
+        InfoCard("Routes and home", "Save home from your current GPS location; say or type \"take me back home\" to start an in-app pedestrian route with spoken turn cues and live Obstacle Guard.") { }
+        InfoCard("Triple tap shortcut", "Triple-tap the DRISHTI title on the Home tab to jump straight into Obstacle Awareness.") { }
+
         SafetyNote()
         Text("Developed by Agraj", color = Muted, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
     }
 }
 
 @Composable
-private fun CameraScreen(onClose: () -> Unit, onDetectionFrame: (List<DetectionBox>) -> Unit, onAnnounce: (String) -> Unit, message: String) {
+private fun SettingToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, fontSize = 12.sp, color = Muted)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun CameraScreen(
+    feedback: DetectionFeedback,
+    onClose: () -> Unit,
+    message: String
+) {
     var detections by remember { mutableStateOf(emptyList<DetectionBox>()) }
     var cameraMessage by remember { mutableStateOf("Starting camera and loading on-device object detection…") }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        onAnnounce("Obstacle awareness is on. Point the camera straight ahead. Alerts focus on the central path; side objects are filtered out.")
+    val assessment = feedback.currentAssessment
+    val audio = feedback.audio
+
+    LaunchedEffect(Unit) {
+        feedback.announce(
+            "Obstacle awareness is on. Point the camera straight ahead. Say got it or tap confirm when an object is announced."
+        )
     }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        CameraPreview(
+        ForwardPathCameraView(
             modifier = Modifier.fillMaxSize(),
             onResults = { results ->
-                val forwardPathObjects = results.filter(DetectionBox::overlapsForwardPath)
+                val forwardPathObjects = results.filter { it.overlapsForwardPath(WalkData.settings.sensitivity) }
                 detections = forwardPathObjects
-                onDetectionFrame(forwardPathObjects)
+                feedback.onFrame(results)
             },
             onError = { cameraMessage = it },
-            onReady = { cameraMessage = "Scanning with the on-device model" }
+            onReady = { cameraMessage = "Scanning your forward walking path" }
         )
-        Canvas(Modifier.fillMaxSize()) {
-            val forwardPathGuide = Path().apply {
-                moveTo(size.width * 0.32f, size.height * 0.20f)
-                lineTo(size.width * 0.68f, size.height * 0.20f)
-                lineTo(size.width * 0.84f, size.height)
-                lineTo(size.width * 0.16f, size.height)
-                close()
-            }
-            drawPath(
-                path = forwardPathGuide,
-                color = Mint.copy(alpha = 0.34f),
-                style = Stroke(width = 3.dp.toPx())
-            )
-            detections.forEach { result ->
-                val rectLeft = result.left * size.width
-                val rectTop = result.top * size.height
-                val rectWidth = (result.right - result.left).coerceAtLeast(0f) * size.width
-                val rectHeight = (result.bottom - result.top).coerceAtLeast(0f) * size.height
-                drawRoundRect(
-                    color = Mint,
-                    topLeft = Offset(rectLeft, rectTop),
-                    size = Size(rectWidth, rectHeight),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(18f, 18f),
-                    style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-        }
-        Column(Modifier.fillMaxSize().padding(WindowInsets.systemBars.asPaddingValues()).padding(16.dp)) {
+
+        ForwardCorridorOverlay(
+            modifier = Modifier.fillMaxSize(),
+            detections = detections,
+            activeAssessment = assessment
+        )
+
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(WindowInsets.systemBars.asPaddingValues())
+                .padding(16.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = onClose, shape = CircleShape, colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = .72f))) {
+                Button(
+                    onClick = onClose,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = .75f))
+                ) {
                     Text("×  Close", color = White, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.weight(1f))
-                Text("DRISHTI · LIVE", color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Surface(color = Color.Black.copy(alpha = 0.68f), shape = CircleShape) {
+                    Text(
+                        if (audio.earbudsConnected) "🎧 EARBUDS · LIVE" else "DRISHTI · LIVE",
+                        color = Mint,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
             }
+
             Spacer(Modifier.weight(1f))
-            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = .82f))) {
-                Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val main = detections.maxByOrNull { it.area }
-                    Text(main?.let { "Possible ${it.label}" } ?: "Scanning the path", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    Text(main?.let { "${proximityDescription(it)} · ${directionFor(it)}" } ?: cameraMessage, color = Color(0xFFE4E8E9), fontSize = 14.sp)
+
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = .86f))
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val headline = assessment?.let {
+                        "${it.proximity.label.uppercase(Locale.getDefault())} · ${it.box.label}"
+                    } ?: "Path looks clear"
+                    val detail = assessment?.shortStatus ?: cameraMessage
+
+                    Text(
+                        headline,
+                        color = White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    Text(detail, color = Color(0xFFE4E8E9), fontSize = 15.sp)
+
+                    if (audio.isListeningForConfirmation) {
+                        Text(
+                            "🎙 Listening… say \"Got it\" or \"Yes\" (or tap Confirm below)",
+                            color = Mint,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else if (feedback.confirmationFeedback.isNotBlank()) {
+                        Text(feedback.confirmationFeedback, color = Color(0xFFBDEEE5), fontSize = 12.sp)
+                    }
+
+                    if (feedback.awaitingConfirmation || assessment != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = { feedback.confirmCurrentObstacle(viaVoice = false) },
+                                modifier = Modifier.weight(1f).height(58.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)
+                            ) {
+                                Text("✓  Yes, got it", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { feedback.repeatLastAlert() },
+                                modifier = Modifier.height(58.dp),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Text("↻ Repeat", color = White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
                     if (message.isNotBlank()) Text(message, color = Color(0xFFFFD08A), fontSize = 12.sp)
-                    Text("Haptic level follows apparent box size. It is not a measured distance.", color = Color(0xFFFFD08A), fontSize = 12.sp)
-                    Text("It can miss hazards and doesn’t recognize every object. First use may need internet to load the detector. Keep using your usual mobility aid.", color = Color(0xFFFFD08A), fontSize = 12.sp)
+                    Text(
+                        "Vibration & watch alerts scale by apparent size. Keep using your cane, guide dog, or mobility aid.",
+                        color = Color(0xFFFFD08A),
+                        fontSize = 12.sp
+                    )
                 }
             }
         }
@@ -621,7 +1067,12 @@ private fun CameraScreen(onClose: () -> Unit, onDetectionFrame: (List<DetectionB
 }
 
 @Composable
-private fun CameraPreview(modifier: Modifier, onResults: (List<DetectionBox>) -> Unit, onError: (String) -> Unit, onReady: () -> Unit) {
+fun ForwardPathCameraView(
+    modifier: Modifier,
+    onResults: (List<DetectionBox>) -> Unit,
+    onError: (String) -> Unit,
+    onReady: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewReference = remember { AtomicReference<PreviewView?>(null) }
@@ -653,7 +1104,7 @@ private fun CameraPreview(modifier: Modifier, onResults: (List<DetectionBox>) ->
         }
     )
 
-    androidx.compose.runtime.LaunchedEffect(controller, lifecycleOwner, objectDetector) {
+    LaunchedEffect(controller, lifecycleOwner, objectDetector) {
         try {
             controller.cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
             controller.imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
@@ -675,13 +1126,16 @@ private fun CameraPreview(modifier: Modifier, onResults: (List<DetectionBox>) ->
                         top = (rect.top / height).coerceIn(0f, 1f),
                         right = (rect.right / width).coerceIn(0f, 1f),
                         bottom = (rect.bottom / height).coerceIn(0f, 1f),
-                        confidence = confidence
+                        confidence = confidence,
+                        trackingId = obj.trackingId
                     )
                 }
-                android.os.Handler(Looper.getMainLooper()).post { onResults(found) }
+                Handler(Looper.getMainLooper()).post { onResults(found) }
                 val failure = result?.getThrowable(objectDetector)
-                if (failure != null) android.os.Handler(Looper.getMainLooper()).post {
-                    onError("The on-device detector could not analyze this frame. Close other camera apps and retry.")
+                if (failure != null) {
+                    Handler(Looper.getMainLooper()).post {
+                        onError("The on-device detector could not analyze this frame. Close other camera apps and retry.")
+                    }
                 }
             }
             controller.setImageAnalysisAnalyzer(worker, analyzer)
@@ -692,7 +1146,7 @@ private fun CameraPreview(modifier: Modifier, onResults: (List<DetectionBox>) ->
         }
     }
 
-    androidx.compose.runtime.DisposableEffect(controller, objectDetector, worker) {
+    DisposableEffect(controller, objectDetector, worker) {
         onDispose {
             runCatching { controller.clearImageAnalysisAnalyzer() }
             runCatching { controller.unbind() }
@@ -721,7 +1175,12 @@ private fun SecondaryButton(text: String, mark: String, onClick: () -> Unit, mod
         modifier = modifier.height(52.dp),
         enabled = enabled,
         shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE9EDEF), contentColor = Ink, disabledContainerColor = Color(0xFFE9EDEF), disabledContentColor = Muted)
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Color(0xFFE9EDEF),
+            contentColor = Ink,
+            disabledContainerColor = Color(0xFFE9EDEF),
+            disabledContentColor = Muted
+        )
     ) {
         Text("$mark  $text", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
     }
@@ -762,7 +1221,7 @@ private fun ScreenHeader(title: String, mark: String, subtitle: String) {
 @Composable
 private fun SafetyNote() {
     Text(
-        "Drishti is an assistive prototype, not a certified navigation device. Detection can miss hazards; keep using your usual mobility aid.",
+        "Drishti is an assistive tool, not a certified medical or navigation device. Detection can miss hazards; keep using your cane, guide dog, or usual mobility aid.",
         color = Muted,
         fontSize = 12.sp,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)
@@ -778,33 +1237,37 @@ private fun greeting(): String {
     }
 }
 
-private fun directionFor(box: DetectionBox): String = when {
-    box.centerX < 0.38f -> "Possible object to your left · listen for the spoken cue"
-    box.centerX > 0.62f -> "Possible object to your right · listen for the spoken cue"
-    else -> "Possible object ahead · listen for the spoken cue"
-}
-
-private fun proximityDescription(box: DetectionBox): String = when {
-    box.area >= 0.24f -> "Appears very close · strongest vibration"
-    box.area >= 0.12f -> "Appears close · strong vibration"
-    box.area >= 0.04f -> "Medium visual size · medium vibration"
-    else -> "Small visual size · light vibration"
-}
-
 private fun findCurrentLocation(context: Context, completion: (Location?) -> Unit) {
     val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    if (!hasFine && !hasCoarse) { completion(null); return }
-    val candidates = if (hasFine) listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-        else listOf(LocationManager.NETWORK_PROVIDER)
+    if (!hasFine && !hasCoarse) {
+        completion(null)
+        return
+    }
+    val candidates = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+        if (hasFine) {
+            add(LocationManager.GPS_PROVIDER)
+            add(LocationManager.NETWORK_PROVIDER)
+        } else {
+            add(LocationManager.NETWORK_PROVIDER)
+        }
+    }.distinct()
+
     val providers = candidates
         .filter { provider -> runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false) }
     val cached = providers.mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
         .filter { System.currentTimeMillis() - it.time < 30_000L && it.hasAccuracy() && it.accuracy <= 100f }
         .minByOrNull { it.accuracy }
-    if (cached != null) { completion(Location(cached)); return }
-    if (providers.isEmpty()) { completion(null); return }
+    if (cached != null) {
+        completion(Location(cached))
+        return
+    }
+    if (providers.isEmpty()) {
+        completion(null)
+        return
+    }
 
     val finished = AtomicBoolean(false)
     val remaining = java.util.concurrent.atomic.AtomicInteger(providers.size)
@@ -820,7 +1283,7 @@ private fun findCurrentLocation(context: Context, completion: (Location?) -> Uni
         signals.forEach { runCatching { it.cancel() } }
         listeners.forEach { listener -> runCatching { manager.removeUpdates(listener) } }
         val mostAccurate = listOfNotNull(best.get(), candidate)
-            .filter { it.hasAccuracy() && it.accuracy <= 100f }
+            .filter { it.hasAccuracy() && it.accuracy <= 120f }
             .minByOrNull { it.accuracy }
         completion(mostAccurate?.let { Location(it) })
     }

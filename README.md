@@ -14,13 +14,12 @@ To make a debug APK in Android Studio, choose **Build → Build App Bundle(s) / 
 
 ## Features in this Android version
 
-- Destination text entry and Android speech recognition, followed by an embedded OpenStreetMap view with a pedestrian route and spoken turn cues. Drishti does not launch Google Maps or another navigation app.
-- Save home from the phone's current GPS fix and route there with a home button or phrases such as “take me back to home.”
-- A location foreground service records GPS breadcrumbs and available step-sensor events during a route. Large obstacle detections can add occasional notes beside the current GPS point. Recorded path and home data stay in app-private storage on the phone.
-- CameraX live camera with ML Kit object tracking and broad category labels, bounding boxes, spoken left/ahead/right cues, phone vibration, and alert notifications that a supported companion app may mirror to a watch.
-- Earbuds use the phone's current Bluetooth audio route. The Devices screen opens Android Bluetooth settings and explains Huawei Health notification mirroring for the Watch Fit 2.
-- Triple-tap the `DRISHTI` title inside the open app to start obstacle awareness. Android does not provide ordinary apps a reliable power-button triple-click event.
-- White, charcoal, and mint UI with large controls and “Developed by Agraj.”
+- **Forward-path obstacle awareness & "Did you get it?" confirmation**: CameraX + ML Kit object tracking filters out background/side noise to focus on a ground-weighted forward walking corridor (`PathObstacleAnalyzer`), tracks approaching objects, speaks directional avoidance cues (e.g., *"Near chair directly in your way. Step slightly right. Did you get it?"*), and opens a brief hands-free voice confirmation window (`"Yes"` / `"Got it"`) plus a large on-screen Confirm button.
+- **Scaled phone & smartwatch vibration**: Phone haptics and watch alerts scale across four tiers (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`) based on apparent closeness and approach growth. `WatchHapticBridge` supports both direct BLE Immediate Alert Service (`0x1802` / `0x2A06`, sending `0x01` mild when far and `0x02` high when near) for compatible BLE wearables, and tiered Low/Medium/High Android notification channels for companion mirroring (Huawei Watch Fit 2 via Huawei Health, Wear OS, Garmin, Zepp).
+- **Earbud-first walking guidance & live Obstacle Guard**: Destination entry or voice search, recent destination chips, Android `Geocoder` + OpenStreetMap Nominatim fallback, embedded OpenStreetMap route view, and Valhalla pedestrian `blind` turn-by-turn cues routed via `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` with audio-focus ducking, stereo left/right earbud panning, and an optional live Obstacle Guard camera strip inside navigation.
+- **Home, walk history & configurable settings**: Save home from current GPS fix, route home with phrases such as *"take me back to home"*, record GPS breadcrumbs + steps (`TYPE_STEP_DETECTOR` with `TYPE_STEP_COUNTER` fallback), view walk history, and tune detection sensitivity, speech speed, spatial panning, and voice confirmation in Settings.
+- **Triple-tap shortcut**: Triple-tap the `DRISHTI` title inside the open app to launch obstacle awareness.
+- White, charcoal, and mint high-contrast UI with large accessible controls and “Developed by Agraj.”
 
 ## In-app routing and map data
 

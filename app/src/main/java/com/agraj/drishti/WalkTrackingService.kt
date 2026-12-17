@@ -26,7 +26,9 @@ class WalkTrackingService : Service(), LocationListener, SensorEventListener {
     private lateinit var locationManager: LocationManager
     private lateinit var sensorManager: SensorManager
     private val activeProviders = mutableSetOf<String>()
-    private var detectorRegistered = false
+    private var stepDetectorRegistered = false
+    private var stepCounterRegistered = false
+    private var lastStepCounterTotal: Int? = null
     private var trackingStarted = false
 
     override fun onCreate() {
@@ -61,11 +63,18 @@ class WalkTrackingService : Service(), LocationListener, SensorEventListener {
 
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val candidates = when {
-            fine -> listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-            coarse -> listOf(LocationManager.NETWORK_PROVIDER)
-            else -> emptyList()
-        }
+        val candidates = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (fine || coarse)) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            if (fine) {
+                add(LocationManager.GPS_PROVIDER)
+                add(LocationManager.NETWORK_PROVIDER)
+            } else if (coarse) {
+                add(LocationManager.NETWORK_PROVIDER)
+            }
+        }.distinct()
+
         val providers = candidates.filter { provider ->
             runCatching { locationManager.isProviderEnabled(provider) }.getOrDefault(false)
         }
@@ -74,12 +83,12 @@ class WalkTrackingService : Service(), LocationListener, SensorEventListener {
         } else {
             try {
                 providers.forEach { provider ->
-                    locationManager.requestLocationUpdates(provider, 5_000L, 4f, this, Looper.getMainLooper())
+                    locationManager.requestLocationUpdates(provider, 2_000L, 2f, this, Looper.getMainLooper())
                     activeProviders.add(provider)
                 }
                 val lastKnown = providers.mapNotNull { provider ->
                     runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull()
-                }.filter { it.hasAccuracy() && it.accuracy <= 100f }
+                }.filter { it.hasAccuracy() && it.accuracy <= 120f }
                     .minByOrNull { it.accuracy }
                 lastKnown?.let(WalkData::addLocation)
             } catch (_: SecurityException) {
@@ -89,14 +98,21 @@ class WalkTrackingService : Service(), LocationListener, SensorEventListener {
 
         val activityAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
-        val stepSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
-        if (activityAllowed && stepSensor != null) {
-            detectorRegistered = sensorManager.registerListener(this, stepSensor, SensorManager.SENSOR_DELAY_NORMAL)
+        if (activityAllowed) {
+            val stepDetector = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+            if (stepDetector != null) {
+                stepDetectorRegistered = sensorManager.registerListener(this, stepDetector, SensorManager.SENSOR_DELAY_NORMAL)
+            } else {
+                val stepCounter = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+                if (stepCounter != null) {
+                    stepCounterRegistered = sensorManager.registerListener(this, stepCounter, SensorManager.SENSOR_DELAY_NORMAL)
+                }
+            }
         }
     }
 
     override fun onLocationChanged(location: Location) {
-        if (location.accuracy <= 0f || location.accuracy > 100f) return
+        if (location.accuracy <= 0f || location.accuracy > 120f) return
         WalkData.addLocation(location)
         WalkData.message = "Recording your walking path"
     }
@@ -107,8 +123,18 @@ class WalkTrackingService : Service(), LocationListener, SensorEventListener {
     override fun onProviderDisabled(provider: String) { WalkData.message = "Turn on Location Services to keep recording your path" }
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (event?.sensor?.type == Sensor.TYPE_STEP_DETECTOR) {
-            WalkData.addSteps(event.values.firstOrNull()?.toInt()?.coerceAtLeast(1) ?: 1)
+        when (event?.sensor?.type) {
+            Sensor.TYPE_STEP_DETECTOR -> {
+                WalkData.addSteps(event.values.firstOrNull()?.toInt()?.coerceAtLeast(1) ?: 1)
+            }
+            Sensor.TYPE_STEP_COUNTER -> {
+                val total = event.values.firstOrNull()?.toInt() ?: return
+                val prev = lastStepCounterTotal
+                lastStepCounterTotal = total
+                if (prev != null && total > prev) {
+                    WalkData.addSteps(total - prev)
+                }
+            }
         }
     }
 
@@ -117,7 +143,7 @@ class WalkTrackingService : Service(), LocationListener, SensorEventListener {
     override fun onDestroy() {
         if (activeProviders.isNotEmpty()) runCatching { locationManager.removeUpdates(this) }
         activeProviders.clear()
-        if (detectorRegistered) sensorManager.unregisterListener(this)
+        if (stepDetectorRegistered || stepCounterRegistered) sensorManager.unregisterListener(this)
         WalkData.endTrip()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -138,11 +164,19 @@ class WalkTrackingService : Service(), LocationListener, SensorEventListener {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, WalkTrackingService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIcon = android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_media_pause)
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentTitle("Drishti is recording your walk")
-            .setContentText("GPS path and available step data stay on this phone")
+            .setContentText("GPS path and step data stay on this phone")
             .setContentIntent(openApp)
+            .addAction(Notification.Action.Builder(stopIcon, "Stop walk", stopIntent).build())
             .setOngoing(true)
             .build()
     }

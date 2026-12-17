@@ -49,4 +49,6 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraX")
     implementation("androidx.camera:camera-mlkit-vision:$cameraX")
     implementation("com.google.mlkit:object-detection:17.0.2")
+
+    testImplementation("junit:junit:4.13.2")
 }

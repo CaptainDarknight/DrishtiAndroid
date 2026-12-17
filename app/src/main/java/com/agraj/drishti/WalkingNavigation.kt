@@ -8,6 +8,7 @@ import android.location.Geocoder
 import android.location.Location
 import android.os.Build
 import android.view.View
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -631,7 +632,7 @@ fun WalkingNavigationScreen(
                             mapReady = true
                         }
 
-                        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = true
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
                     }
                     mapView = this
                     val mapHtml = viewContext.assets.open("drishti_map.html").bufferedReader().use { it.readText() }

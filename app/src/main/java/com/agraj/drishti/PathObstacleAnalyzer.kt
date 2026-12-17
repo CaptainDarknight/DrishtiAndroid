@@ -253,13 +253,14 @@ class PathObstacleAnalyzer {
 
     private fun classifyPosition(box: DetectionBox): PathPosition {
         val groundY = (0.35f * box.centerY + 0.65f * box.bottom).coerceIn(0f, 1f)
-        val innerHalf = 0.09f + 0.12f * groundY
+        val innerHalf = 0.06f + 0.08f * groundY
         val innerLeft = 0.5f - innerHalf
         val innerRight = 0.5f + innerHalf
         val innerOverlap = (min(box.right, innerRight) - max(box.left, innerLeft)).coerceAtLeast(0f)
         val innerRatio = if (box.width > 0f) innerOverlap / box.width else 0f
+        val spansCenter = box.left <= 0.48f && box.right >= 0.52f
         return when {
-            innerRatio >= 0.35f || box.centerX in 0.40f..0.60f -> PathPosition.CENTER_BLOCKING
+            spansCenter || innerRatio >= 0.40f || box.centerX in 0.42f..0.58f -> PathPosition.CENTER_BLOCKING
             box.centerX < 0.5f -> PathPosition.LEFT_CORRIDOR
             else -> PathPosition.RIGHT_CORRIDOR
         }

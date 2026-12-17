@@ -104,5 +104,17 @@ class PathObstacleAnalyzerTest {
         val result = analyzer.evaluate(listOf(leftCorridorBox), nowMs = 5_000L)!!
         assertEquals(PathPosition.LEFT_CORRIDOR, result.position)
         assertEquals("Step slightly right", result.avoidanceHint)
+
+        val rightCorridorBox = DetectionBox(
+            label = "Bench",
+            left = 0.56f,
+            top = 0.48f,
+            right = 0.78f,
+            bottom = 0.80f,
+            confidence = 0.8f
+        )
+        val rightResult = analyzer.evaluate(listOf(rightCorridorBox), nowMs = 9_000L)!!
+        assertEquals(PathPosition.RIGHT_CORRIDOR, rightResult.position)
+        assertEquals("Step slightly left", rightResult.avoidanceHint)
     }
 }

@@ -139,6 +139,7 @@ class GuidanceAudioController(context: Context) : TextToSpeech.OnInitListener {
                 }
             }
 
+            @Suppress("OVERRIDE_DEPRECATION")
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
                 mainHandler.post { abandonFocus() }
